@@ -45,8 +45,12 @@ inputs:
     description: 'Enable registry-based build cache for faster builds'
     required: false
     default: 'false'
-  jira-token:
-    description: 'Bearer token for the Visma Jira gateway. When provided, every production deploy is reported to Visma ENGP/SDOP via likvido/action-sdop-reporter. Leave empty to skip reporting.'
+  hubble-client-id:
+    description: 'Visma Connect client id for the Hubble Tracking API. When it and hubble-client-secret are provided, every production deploy is reported to Visma Engineering Performance (ENGP v2) in Hubble via likvido/action-sdop-reporter. Leave empty to skip reporting.'
+    required: false
+    default: ''
+  hubble-client-secret:
+    description: 'Client secret for hubble-client-id.'
     required: false
     default: ''
 
@@ -114,14 +118,14 @@ runs:
         gitops-deployment-file: ${{ inputs.gitops-deployment-file != '' && format('production/{0}', inputs.gitops-deployment-file) || '' }}
         use-registry-cache: ${{ inputs.use-registry-cache }}
 
-    - name: Report production deployment to Visma ENGP/SDOP
-      if: ${{ always() && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.production-branch-name) && inputs.jira-token != '' }}
+    - name: Report production deployment to Visma ENGP in Hubble
+      if: ${{ always() && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.production-branch-name) && inputs.hubble-client-id != '' && inputs.hubble-client-secret != '' }}
       continue-on-error: true
-      uses: likvido/action-sdop-reporter@v1.1
+      uses: likvido/action-sdop-reporter@v2.0
       with:
-        jira-token: ${{ inputs.jira-token }}
+        client-id: ${{ inputs.hubble-client-id }}
+        client-secret: ${{ inputs.hubble-client-secret }}
         app-name: ${{ inputs.app-name }}
         repo-name: ${{ github.repository }}
         deployment-start: ${{ steps.sdop_start.outputs.ts }}
         deployment-status: ${{ steps.prod_deploy.outcome }}
-        exclude-from-metrics: 'false'   # Visma onboarding approved; data now counts toward ENGP metrics.
