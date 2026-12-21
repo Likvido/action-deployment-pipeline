@@ -106,7 +106,8 @@ Either create the new release + new version tag directly in the Github UI, or cr
 3. Push the tag: `git push --follow-tags`
 
 v4 is released from `main` as `v4.x.y`. A fix for v3 is made on the `release/v3` branch and tagged there as the next
-`v3.x`.
+`v3.x`. The dependency-updates workflow tags a merge into `main` one number above the newest tag, so once v4 is on
+`main` the newest tag must be a v4 one: tag the merge of a v4 change before anything else merges.
 
 ## Example
 

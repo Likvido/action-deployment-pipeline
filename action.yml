@@ -32,6 +32,20 @@ inputs:
 runs:
   using: "composite"
   steps:
+    # ⚠️ Only main and hotfix branches build an image: Likvido.Releases deploys nothing else.
+    - name: Decide whether this run builds an image
+      id: scope
+      shell: bash
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        REF: ${{ github.ref }}
+      run: |
+        if [[ "$EVENT_NAME" == "push" || "$EVENT_NAME" == "workflow_dispatch" ]] && [[ "$REF" == "refs/heads/main" || "$REF" == refs/heads/hotfix/* ]]; then
+          echo "build=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "build=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Checkout source
       uses: actions/checkout@v7
 
@@ -47,20 +61,6 @@ runs:
         acr-registry: likvido
         azure-service-principal-id: ${{ inputs.azure-service-principal-id }}
         azure-service-principal-password: ${{ inputs.azure-service-principal-password }}
-
-    # ⚠️ Only main and hotfix branches build an image: Likvido.Releases deploys nothing else.
-    - name: Decide whether this run builds an image
-      id: scope
-      shell: bash
-      env:
-        EVENT_NAME: ${{ github.event_name }}
-        REF: ${{ github.ref }}
-      run: |
-        if [[ "$EVENT_NAME" == "push" || "$EVENT_NAME" == "workflow_dispatch" ]] && [[ "$REF" == "refs/heads/main" || "$REF" == refs/heads/hotfix/* ]]; then
-          echo "build=true" >> "$GITHUB_OUTPUT"
-        else
-          echo "build=false" >> "$GITHUB_OUTPUT"
-        fi
 
     - name: Store image name
       if: ${{ steps.scope.outputs.build == 'true' }}
@@ -116,9 +116,9 @@ runs:
       if: ${{ steps.scope.outputs.build == 'true' }}
       uses: docker/setup-buildx-action@v4.4.1
 
-    - name: Build & push Docker image (with cache)
-      id: build-cached
-      if: ${{ steps.scope.outputs.build == 'true' && inputs.use-registry-cache == 'true' }}
+    - name: Build & push Docker image
+      id: build
+      if: ${{ steps.scope.outputs.build == 'true' }}
       uses: docker/build-push-action@v7.4.0
       env:
         DOCKER_BUILD_RECORD_UPLOAD: 'false'
@@ -127,20 +127,8 @@ runs:
         file: ${{ inputs.docker-working-directory }}/${{ inputs.dockerfile-relative-path }}
         push: true
         tags: ${{ env.IMAGE_NAME }}
-        cache-from: type=registry,ref=likvido.azurecr.io/${{ inputs.app-name }}:buildcache
-        cache-to: type=registry,ref=likvido.azurecr.io/${{ inputs.app-name }}:buildcache,mode=max,ignore-error=true
-
-    - name: Build & push Docker image (no cache)
-      id: build-uncached
-      if: ${{ steps.scope.outputs.build == 'true' && inputs.use-registry-cache != 'true' }}
-      uses: docker/build-push-action@v7.4.0
-      env:
-        DOCKER_BUILD_RECORD_UPLOAD: 'false'
-      with:
-        context: ${{ inputs.docker-working-directory }}
-        file: ${{ inputs.docker-working-directory }}/${{ inputs.dockerfile-relative-path }}
-        push: true
-        tags: ${{ env.IMAGE_NAME }}
+        cache-from: ${{ inputs.use-registry-cache == 'true' && format('type=registry,ref=likvido.azurecr.io/{0}:buildcache', inputs.app-name) || '' }}
+        cache-to: ${{ inputs.use-registry-cache == 'true' && format('type=registry,ref=likvido.azurecr.io/{0}:buildcache,mode=max,ignore-error=true', inputs.app-name) || '' }}
 
     # A failed build is reported too. Nothing is reported for a cancelled run. The caller's job needs
     # `permissions: id-token: write`: Likvido.Releases authenticates the report by its GitHub Actions OIDC token.
@@ -150,8 +138,8 @@ runs:
       env:
         RELEASES_URL: ${{ inputs.releases-url }}
         APP_NAME: ${{ inputs.app-name }}
-        BUILD_OUTCOME: ${{ inputs.use-registry-cache == 'true' && steps.build-cached.outcome || steps.build-uncached.outcome }}
-        DIGEST: ${{ inputs.use-registry-cache == 'true' && steps.build-cached.outputs.digest || steps.build-uncached.outputs.digest }}
+        BUILD_OUTCOME: ${{ steps.build.outcome }}
+        DIGEST: ${{ steps.build.outputs.digest }}
       with:
         script: |
           const succeeded = process.env.BUILD_OUTCOME === 'success';
@@ -189,7 +177,7 @@ runs:
                 break;
               }
             } catch (error) {
-              last = error.name;
+              last = error.cause?.code ?? error.name;
             }
             if (attempt < 5) {
               await new Promise(resolve => setTimeout(resolve, attempt * 5000));
