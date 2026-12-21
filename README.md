@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - name: Unified Build & Deploy
-      uses: likvido/action-deployment-pipeline@v3.2
+      uses: likvido/action-deployment-pipeline@v3.28
       with:
         staging-branch-name: develop
         production-branch-name: master
@@ -34,10 +34,11 @@ jobs:
         kubernetes-namespace: default
         azure-service-principal-id: ${{ secrets.AZURE_SERVICE_PRINCIPAL_ID }}
         azure-service-principal-password: ${{ secrets.AZURE_SERVICE_PRINCIPAL_PASSWORD }}
-        jira-token: ${{ secrets.JIRA_SDOP_TOKEN }}
+        hubble-client-id: ${{ vars.HUBBLE_CLIENT_ID }}
+        hubble-client-secret: ${{ secrets.HUBBLE_CLIENT_SECRET }}
 ```
 
-Pass `jira-token` to enable reporting every production deploy to Visma's ENGP/SDOP Jira project (DORA metrics) via [likvido/action-sdop-reporter](https://github.com/Likvido/action-sdop-reporter). Omit it to skip reporting.
+Pass `hubble-client-id` and `hubble-client-secret` to report every production deploy to Visma's Engineering Performance v2 in Hubble (DORA metrics) via [likvido/action-sdop-reporter](https://github.com/Likvido/action-sdop-reporter). Omit them to skip reporting.
 
 
 # Releasing new version
