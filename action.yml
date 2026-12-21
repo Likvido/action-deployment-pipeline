@@ -53,6 +53,10 @@ inputs:
     description: 'Client secret for hubble-client-id.'
     required: false
     default: ''
+  jira-token:
+    description: 'Deprecated and no longer used: deployments are reported to Hubble, not Visma Jira. Kept only so a workflow that still passes it gets an error annotation instead of silently not reporting.'
+    required: false
+    default: ''
 
 runs:
   using: "composite"
@@ -117,6 +121,11 @@ runs:
         github-app-installation-id: ${{ inputs.github-app-installation-id }}
         gitops-deployment-file: ${{ inputs.gitops-deployment-file != '' && format('production/{0}', inputs.gitops-deployment-file) || '' }}
         use-registry-cache: ${{ inputs.use-registry-cache }}
+
+    - name: Flag a workflow that still passes jira-token instead of the Hubble inputs
+      if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.production-branch-name) && inputs.jira-token != '' && (inputs.hubble-client-id == '' || inputs.hubble-client-secret == '') }}
+      shell: bash
+      run: echo "::error title=Deployment not reported to Hubble::This workflow passes jira-token, which no longer does anything. Pass hubble-client-id and hubble-client-secret instead, or production deployments are not reported to Visma Engineering Performance."
 
     - name: Report production deployment to Visma ENGP in Hubble
       if: ${{ always() && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.production-branch-name) && inputs.hubble-client-id != '' && inputs.hubble-client-secret != '' }}
