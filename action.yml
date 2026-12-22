@@ -1,13 +1,7 @@
 name: 'Likvido Deployment Pipeline'
-description: 'A composite action to build and deploy your application based on the triggering event and branch.'
+description: 'Builds an image once per commit on main and hotfix branches, pushes it as likvido.azurecr.io/<app>:<sha> and reports it to Likvido.Releases, which decides where it runs. Pull requests get a build check.'
 
 inputs:
-  staging-branch-name:
-    description: 'The name of the staging branch.'
-    required: true
-  production-branch-name:
-    description: 'The name of the production branch.'
-    required: true
   pull-request-dockerfile-target:
     description: 'The target for the Dockerfile during pull request builds.'
     required: true
@@ -18,10 +12,7 @@ inputs:
     description: 'The relative path to the Dockerfile.'
     required: true
   app-name:
-    description: 'The name of the application.'
-    required: true
-  kubernetes-namespace:
-    description: 'The Kubernetes namespace to deploy to.'
+    description: 'The name of the application. The image is pushed to the ACR repository of this name, the one that also holds its buildcache.'
     required: true
   azure-service-principal-id:
     description: 'Azure Service Principal ID'
@@ -29,38 +20,32 @@ inputs:
   azure-service-principal-password:
     description: 'Azure Service Principal Password'
     required: true
-  github-app-id:
-    description: 'The ID of the Github app to use for updating the GitOps repo'
-    required: true
-  github-app-private-key-base64:
-    description: 'The base64 encoded private key of the Github app to use for updating the GitOps repo'
-    required: true
-  github-app-installation-id:
-    description: 'The installation id of the Github app to use for updating the GitOps repo'
-    required: true
-  gitops-deployment-file:
-    description: 'The path to a file in the GitOps repo you want to update'
-    required: false
   use-registry-cache:
     description: 'Enable registry-based build cache for faster builds'
     required: false
     default: 'false'
-  hubble-client-id:
-    description: 'Visma Connect client id for the Hubble Tracking API. When it and hubble-client-secret are provided, every production deploy is reported to Visma Engineering Performance (ENGP v2) in Hubble via likvido/action-sdop-reporter. Leave empty to skip reporting.'
+  releases-url:
+    description: 'Where the image report goes: the machine-facing hostname of Likvido.Releases. Override only to test against its staging instance.'
     required: false
-    default: ''
-  hubble-client-secret:
-    description: 'Client secret for hubble-client-id.'
-    required: false
-    default: ''
-  jira-token:
-    description: 'Deprecated and no longer used: deployments are reported to Hubble, not Visma Jira. Kept only so a workflow that still passes it gets an error annotation instead of silently not reporting.'
-    required: false
-    default: ''
+    default: 'https://releases-webhooks.likvido.com'
 
 runs:
   using: "composite"
   steps:
+    # ⚠️ Only main and hotfix branches build an image: Likvido.Releases deploys nothing else.
+    - name: Decide whether this run builds an image
+      id: scope
+      shell: bash
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        REF: ${{ github.ref }}
+      run: |
+        if [[ "$EVENT_NAME" == "push" || "$EVENT_NAME" == "workflow_dispatch" ]] && [[ "$REF" == "refs/heads/main" || "$REF" == refs/heads/hotfix/* ]]; then
+          echo "build=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "build=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Checkout source
       uses: actions/checkout@v7
 
@@ -77,64 +62,126 @@ runs:
         azure-service-principal-id: ${{ inputs.azure-service-principal-id }}
         azure-service-principal-password: ${{ inputs.azure-service-principal-password }}
 
-    - name: Build & deploy to staging
-      if: ${{ ( github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.staging-branch-name) ) || (github.event_name == 'workflow_dispatch') }}
-      uses: likvido/action-release@v3.22
-      with:
-        docker-working-directory: ${{ inputs.docker-working-directory }}
-        docker-file-relative: ${{ inputs.dockerfile-relative-path }}
-        app-name: ${{ inputs.app-name }}
-        environment: staging
-        kubernetes-namespace: ${{ inputs.kubernetes-namespace }}
-        acr-registry: likvido
-        azure-service-principal-id: ${{ inputs.azure-service-principal-id }}
-        azure-service-principal-password: ${{ inputs.azure-service-principal-password }}
-        gitops-repo-url: 'https://github.com/Likvido/Likvido.Kubernetes'
-        github-app-id: ${{ inputs.github-app-id }}
-        github-app-private-key-base64: ${{ inputs.github-app-private-key-base64 }}
-        github-app-installation-id: ${{ inputs.github-app-installation-id }}
-        gitops-deployment-file: ${{ inputs.gitops-deployment-file != '' && format('staging/{0}', inputs.gitops-deployment-file) || '' }}
-        use-registry-cache: ${{ inputs.use-registry-cache }}
-
-    - name: Record production deployment start timestamp
-      id: sdop_start
-      if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.production-branch-name) }}
+    - name: Store image name
+      if: ${{ steps.scope.outputs.build == 'true' }}
       shell: bash
-      run: echo "ts=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+      env:
+        APP_NAME: ${{ inputs.app-name }}
+        SHA: ${{ github.sha }}
+      run: echo "IMAGE_NAME=likvido.azurecr.io/${APP_NAME}:${SHA}" >> "$GITHUB_ENV"
 
-    - name: Build & deploy to production
-      id: prod_deploy
-      if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.production-branch-name) }}
-      uses: likvido/action-release@v3.22
-      with:
-        docker-working-directory: ${{ inputs.docker-working-directory }}
-        docker-file-relative: ${{ inputs.dockerfile-relative-path }}
-        app-name: ${{ inputs.app-name }}
-        environment: production
-        kubernetes-namespace: ${{ inputs.kubernetes-namespace }}
-        acr-registry: likvido
-        azure-service-principal-id: ${{ inputs.azure-service-principal-id }}
-        azure-service-principal-password: ${{ inputs.azure-service-principal-password }}
-        gitops-repo-url: 'https://github.com/Likvido/Likvido.Kubernetes'
-        github-app-id: ${{ inputs.github-app-id }}
-        github-app-private-key-base64: ${{ inputs.github-app-private-key-base64 }}
-        github-app-installation-id: ${{ inputs.github-app-installation-id }}
-        gitops-deployment-file: ${{ inputs.gitops-deployment-file != '' && format('production/{0}', inputs.gitops-deployment-file) || '' }}
-        use-registry-cache: ${{ inputs.use-registry-cache }}
-
-    - name: Flag a workflow that still passes jira-token instead of the Hubble inputs
-      if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.production-branch-name) && inputs.jira-token != '' && (inputs.hubble-client-id == '' || inputs.hubble-client-secret == '') }}
-      shell: bash
-      run: echo "::error title=Deployment not reported to Hubble::This workflow passes jira-token, which no longer does anything. Pass hubble-client-id and hubble-client-secret instead, or production deployments are not reported to Visma Engineering Performance."
-
-    - name: Report production deployment to Visma ENGP in Hubble
-      if: ${{ always() && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.production-branch-name) && inputs.hubble-client-id != '' && inputs.hubble-client-secret != '' }}
+    # A merge can fan out to ~100 jobs that all hit the registry token endpoint at once, and the registry is on the
+    # Basic tier, so a few sign-ins get throttled and time out. docker/login-action has no retry of its own, so retry
+    # it here - see Likvido/Likvido.App#28409.
+    - name: Login to ACR
+      id: acr-login
+      if: ${{ steps.scope.outputs.build == 'true' }}
       continue-on-error: true
-      uses: likvido/action-sdop-reporter@v2.0
+      uses: docker/login-action@v4.8.0
       with:
-        client-id: ${{ inputs.hubble-client-id }}
-        client-secret: ${{ inputs.hubble-client-secret }}
-        app-name: ${{ inputs.app-name }}
-        repo-name: ${{ github.repository }}
-        deployment-start: ${{ steps.sdop_start.outputs.ts }}
-        deployment-status: ${{ steps.prod_deploy.outcome }}
+        registry: likvido.azurecr.io
+        username: ${{ inputs.azure-service-principal-id }}
+        password: ${{ inputs.azure-service-principal-password }}
+
+    - name: Wait before retrying ACR login
+      if: ${{ steps.scope.outputs.build == 'true' && steps.acr-login.outcome == 'failure' }}
+      run: sleep $((5 + RANDOM % 10))
+      shell: bash
+
+    - name: Login to ACR (retry 1)
+      id: acr-login-retry-1
+      if: ${{ steps.scope.outputs.build == 'true' && steps.acr-login.outcome == 'failure' }}
+      continue-on-error: true
+      uses: docker/login-action@v4.8.0
+      with:
+        registry: likvido.azurecr.io
+        username: ${{ inputs.azure-service-principal-id }}
+        password: ${{ inputs.azure-service-principal-password }}
+
+    - name: Wait before the final ACR login attempt
+      if: ${{ steps.scope.outputs.build == 'true' && steps.acr-login.outcome == 'failure' && steps.acr-login-retry-1.outcome == 'failure' }}
+      run: sleep $((15 + RANDOM % 15))
+      shell: bash
+
+    # No continue-on-error here: if this one fails, the build fails.
+    - name: Login to ACR (retry 2)
+      if: ${{ steps.scope.outputs.build == 'true' && steps.acr-login.outcome == 'failure' && steps.acr-login-retry-1.outcome == 'failure' }}
+      uses: docker/login-action@v4.8.0
+      with:
+        registry: likvido.azurecr.io
+        username: ${{ inputs.azure-service-principal-id }}
+        password: ${{ inputs.azure-service-principal-password }}
+
+    - name: Set up Docker Buildx
+      if: ${{ steps.scope.outputs.build == 'true' }}
+      uses: docker/setup-buildx-action@v4.4.1
+
+    - name: Build & push Docker image
+      id: build
+      if: ${{ steps.scope.outputs.build == 'true' }}
+      uses: docker/build-push-action@v7.4.0
+      env:
+        DOCKER_BUILD_RECORD_UPLOAD: 'false'
+      with:
+        context: ${{ inputs.docker-working-directory }}
+        file: ${{ inputs.docker-working-directory }}/${{ inputs.dockerfile-relative-path }}
+        push: true
+        tags: ${{ env.IMAGE_NAME }}
+        cache-from: ${{ inputs.use-registry-cache == 'true' && format('type=registry,ref=likvido.azurecr.io/{0}:buildcache', inputs.app-name) || '' }}
+        cache-to: ${{ inputs.use-registry-cache == 'true' && format('type=registry,ref=likvido.azurecr.io/{0}:buildcache,mode=max,ignore-error=true', inputs.app-name) || '' }}
+
+    # A failed build is reported too. Nothing is reported for a cancelled run. The caller's job needs
+    # `permissions: id-token: write`: Likvido.Releases authenticates the report by its GitHub Actions OIDC token.
+    - name: Report the image to Likvido.Releases
+      if: ${{ !cancelled() && steps.scope.outputs.build == 'true' }}
+      uses: actions/github-script@v9
+      env:
+        RELEASES_URL: ${{ inputs.releases-url }}
+        APP_NAME: ${{ inputs.app-name }}
+        BUILD_OUTCOME: ${{ steps.build.outcome }}
+        DIGEST: ${{ steps.build.outputs.digest }}
+      with:
+        script: |
+          const succeeded = process.env.BUILD_OUTCOME === 'success';
+          const url = `${process.env.RELEASES_URL.replace(/\/+$/, '')}/reports/images`;
+
+          if (!process.env.ACTIONS_ID_TOKEN_REQUEST_URL) {
+            core.setFailed('The image was not reported to Likvido.Releases: the job has no id-token permission. Add `permissions: { contents: read, id-token: write }` to the job.');
+            return;
+          }
+
+          const token = await core.getIDToken('likvido-releases');
+          const body = JSON.stringify({
+            app: process.env.APP_NAME,
+            tag: context.sha,
+            status: succeeded ? 'success' : 'failure',
+            digest: succeeded && process.env.DIGEST ? process.env.DIGEST : null,
+          });
+
+          // A 4xx other than 429 is a refusal that a retry does not change.
+          let last = '';
+          for (let attempt = 1; attempt <= 5; attempt++) {
+            try {
+              const response = await fetch(url, {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+                body,
+                signal: AbortSignal.timeout(30000),
+              });
+              if (response.ok) {
+                core.info(`Reported ${process.env.APP_NAME}:${context.sha} (${succeeded ? 'success' : 'failure'}) to Likvido.Releases: HTTP ${response.status}`);
+                return;
+              }
+              last = `HTTP ${response.status}`;
+              if (response.status < 500 && response.status !== 429) {
+                break;
+              }
+            } catch (error) {
+              last = error.cause?.code ?? error.name;
+            }
+            if (attempt < 5) {
+              await new Promise(resolve => setTimeout(resolve, attempt * 5000));
+            }
+          }
+
+          core.setFailed(`The image was not reported to Likvido.Releases (${last}), so it will not be released. Re-run the job.`);
